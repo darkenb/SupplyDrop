@@ -1,6 +1,6 @@
 {
     "name": "SupplyDrop",
-    "version_number": "1.0.1",
+    "version_number": "1.0.2",
     "website_url": "https://github.com/darkenb/SupplyDrop",
     "description": "Cheat panel (Ctrl+Shift+G): pick any item your research has unlocked, modded items included, set an amount and add it straight to your inventory.",
     "dependencies": [

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- Clamp both the SupplyDrop window and the widened item picker inside the `rootCanvas` local rect (works properly on DSP's perspective `ScreenSpaceCamera` UI canvas; flips the picker right when left space is tight).
+- Clear the selected item when switching saves (`GameMain.mainPlayer` change).
+- Report the real `SetSandCount` delta (`after - before`) when the soil pile cap is reached.
+- Confirm with `Enter` / `KeypadEnter` while the amount field is focused; use `VFInput.UseEscape()` when closing with `Esc`.
+- Dirty-flag `ShowState()` to avoid per-frame string allocations; add null guards (`UIRoot.instance.uiGame`, `mainPlayer`, `package`, `history`, `itemPicker`), `OnDestroy()` cleanup, and assembly version metadata (`1.0.2.0`).
+
 ## 1.0.1
 
 - Close button hover no longer sticks out of its frame: the box is 48 wide so the frame's slanted end stays clear of the button.

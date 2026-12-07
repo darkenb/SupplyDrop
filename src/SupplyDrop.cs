@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
@@ -7,6 +8,10 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
+
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyInformationalVersion("1.0.2")]
 
 namespace SupplyDrop
 {
@@ -21,7 +26,7 @@ namespace SupplyDrop
         public static string Format(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
     }
 
-    [BepInPlugin("bug.dsp.supplydrop", "SupplyDrop", "1.0.1")]
+    [BepInPlugin("bug.dsp.supplydrop", "SupplyDrop", "1.0.2")]
     public class Plugin : BaseUnityPlugin
     {
         const int SandId = 1099;  // soil pile: the game keeps it as a counter, not an inventory item
@@ -38,20 +43,61 @@ namespace SupplyDrop
         static Text nameText, infoText, statusText;
         static InputField amountField;
         static ItemProto selected;
+        static Player lastPlayer;
+        static int lastShownId = int.MinValue;
+        static long lastShownCount = long.MinValue;
+        static readonly Vector3[] cornerBufA = new Vector3[4], cornerBufB = new Vector3[4];
         static readonly Action<ItemProto> OnPicked = p => { if (p != null) Select(p); };
+        Harmony harmony;
 
         public static bool Open => win != null && win.activeInHierarchy;
 
         void Awake()
         {
             hotkey = Config.Bind("General", "Hotkey", new KeyboardShortcut(KeyCode.G, KeyCode.LeftControl, KeyCode.LeftShift), "Opens and closes the SupplyDrop window.");
-            new Harmony("bug.dsp.supplydrop").PatchAll(typeof(Patches));
+            harmony = new Harmony("bug.dsp.supplydrop");
+            harmony.PatchAll(typeof(Patches));
+        }
+
+        void OnDestroy()
+        {
+            if (harmony != null)
+            {
+                try { harmony.UnpatchSelf(); } catch (Exception) { }
+                harmony = null;
+            }
+            if (win != null) { Object.Destroy(win); win = null; }
+            root = null;
+            icon = null;
+            nameText = infoText = statusText = null;
+            amountField = null;
+            selected = null;
+            lastPlayer = null;
+            lastShownId = int.MinValue;
+            lastShownCount = long.MinValue;
+        }
+
+        static void ClearSelection()
+        {
+            selected = null;
+            lastShownId = int.MinValue;
+            lastShownCount = long.MinValue;
+            if (icon != null) { icon.sprite = null; icon.enabled = false; }
+            if (nameText != null) nameText.text = "No item";
+            if (statusText != null) statusText.text = "";
         }
 
         void Update()
         {
             // Paused means the Esc menu; the game UI is closed on the main menu and while loading.
-            if (!GameMain.isRunning || DSPGame.IsMenuDemo || GameMain.isPaused || !UIRoot.instance.uiGame.active)
+            var uiGame = UIRoot.instance?.uiGame;
+            Player player = GameMain.mainPlayer;
+            if (!ReferenceEquals(player, lastPlayer))
+            {
+                lastPlayer = player;
+                ClearSelection();
+            }
+            if (!GameMain.isRunning || DSPGame.IsMenuDemo || GameMain.isPaused || uiGame == null || !uiGame.active || player == null)
             {
                 if (Open) Hide();
                 return;
@@ -63,55 +109,139 @@ namespace SupplyDrop
                 if (Open) Hide();
                 else Show();
             }
-            if (Open) ShowState();
+            if (Open)
+            {
+                if (focused == amountField?.gameObject && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
+                    Give();
+                ShowState();
+            }
         }
 
         static void Show()
         {
             if (win == null) Build();
+            if (win == null) return;
             win.SetActive(true);
             win.transform.SetAsLastSibling();
+            ClampToScreen(root);
             statusText.text = "";
+            lastShownId = int.MinValue;
+            lastShownCount = long.MinValue;
             if (selected == null) Pick();
         }
 
         public static void Hide()
         {
-            win.SetActive(false);
-            if (UIItemPicker.isOpened && UIRoot.instance.uiGame.itemPicker.onReturn == OnPicked) UIItemPicker.Close();  // only our own picker
+            if (win != null) win.SetActive(false);
+            var picker = UIRoot.instance?.uiGame?.itemPicker;
+            if (UIItemPicker.isOpened && picker != null && picker.onReturn == OnPicked) UIItemPicker.Close();  // only our own picker
+        }
+
+        public static Vector2 ClampDelta(Vector2 min, Vector2 max, Rect area, float margin = 8f)
+        {
+            if (area.width <= margin * 2f || area.height <= margin * 2f) return Vector2.zero;
+            float dx = 0f, dy = 0f;
+            float left = area.xMin + margin, right = area.xMax - margin;
+            float bottom = area.yMin + margin, top = area.yMax - margin;
+            if (max.x > right) dx += right - max.x;
+            if (min.x + dx < left) dx += left - (min.x + dx);
+            if (min.y < bottom) dy += bottom - min.y;
+            if (max.y + dy > top) dy += top - (max.y + dy);  // keep title/top visible if taller than screen
+            return new Vector2(dx, dy);
+        }
+
+        public static Vector2 ClampDelta(Vector2 min, Vector2 max, float screenW, float screenH, float margin = 8f) =>
+            ClampDelta(min, max, new Rect(0f, 0f, screenW, screenH), margin);
+
+        static void GetBoundsIn(RectTransform space, RectTransform rt, Vector3[] buf, out Vector2 min, out Vector2 max)
+        {
+            rt.GetWorldCorners(buf);
+            Vector2 p0 = space.InverseTransformPoint(buf[0]);
+            min = max = p0;
+            for (int i = 1; i < 4; i++)
+            {
+                Vector2 p = space.InverseTransformPoint(buf[i]);
+                if (p.x < min.x) min.x = p.x;
+                if (p.x > max.x) max.x = p.x;
+                if (p.y < min.y) min.y = p.y;
+                if (p.y > max.y) max.y = p.y;
+            }
+        }
+
+        // Clamp in the rootCanvas's local plane: DSP's UI canvas uses a perspective ScreenSpaceCamera, so GetWorldCorners()
+        // returns world-space coordinates rather than pixel coordinates (comparing against Screen.width would push windows off-screen).
+        static void ClampToScreen(RectTransform rt)
+        {
+            if (rt == null) return;
+            var screen = rt.GetComponentInParent<Canvas>()?.rootCanvas?.transform as RectTransform;
+            if (screen == null) return;
+            GetBoundsIn(screen, rt, cornerBufA, out Vector2 min, out Vector2 max);
+            Vector2 delta = ClampDelta(min, max, screen.rect);
+            if (delta != Vector2.zero) rt.position += screen.TransformVector(delta);
+            Vector3 local = rt.localPosition;
+            if (local.z != 0f) rt.localPosition = new Vector3(local.x, local.y, 0f);
         }
 
         static void Pick()
         {
-            if (UIItemPicker.isOpened) return;
+            if (UIItemPicker.isOpened || root == null) return;
             UIItemPicker.showAll = false;  // only what research has unlocked so far
             UIItemPicker.Popup(root.anchoredPosition, OnPicked);
             if (!UIItemPicker.isOpened) return;
-            // Line up by the real rectangles: CommonAPI widens the picker for its extra tabs, so its size is not fixed.
-            var picker = UIRoot.instance.uiGame.itemPicker.pickerTrans;
-            var p = new Vector3[4];
-            var w = new Vector3[4];  // corners: 0 bottom-left, 1 top-left, 2 top-right
-            picker.GetWorldCorners(p);
-            root.GetWorldCorners(w);
-            float gap = 10f * root.lossyScale.x;
-            picker.position += new Vector3(w[1].x - gap - p[2].x, w[1].y - p[1].y, 0f);
+            var picker = UIRoot.instance?.uiGame?.itemPicker?.pickerTrans;
+            if (picker == null) return;
+            // Line up by the real rectangles in canvas space: CommonAPI widens the picker for its extra tabs, so its size is not fixed.
+            var screen = picker.GetComponentInParent<Canvas>()?.rootCanvas?.transform as RectTransform;
+            if (screen != null)
+            {
+                GetBoundsIn(screen, picker, cornerBufA, out Vector2 pMin, out Vector2 pMax);
+                GetBoundsIn(screen, root, cornerBufB, out Vector2 wMin, out Vector2 wMax);
+                const float gap = 10f;
+                float pWidth = pMax.x - pMin.x;
+                float targetLeft = wMin.x - gap - pWidth;
+                if (targetLeft < screen.rect.xMin + 8f && wMax.x + gap + pWidth <= screen.rect.xMax - 8f)
+                    targetLeft = wMax.x + gap;
+                Vector2 shift = new Vector2(targetLeft - pMin.x, wMax.y - pMax.y);
+                if (shift != Vector2.zero) picker.position += screen.TransformVector(shift);
+            }
+            else
+            {
+                picker.GetWorldCorners(cornerBufA);
+                root.GetWorldCorners(cornerBufB);
+                float gap = 10f * root.lossyScale.x;
+                picker.position += new Vector3(cornerBufB[1].x - gap - cornerBufA[2].x, cornerBufB[1].y - cornerBufA[1].y, 0f);
+            }
+            ClampToScreen(picker);
         }
 
         static void Select(ItemProto proto)
         {
             selected = proto;
-            icon.sprite = proto.iconSprite;
-            icon.enabled = true;
-            nameText.text = proto.name;
-            statusText.text = "";
+            lastShownId = int.MinValue;
+            lastShownCount = long.MinValue;
+            if (icon != null) { icon.sprite = proto.iconSprite; icon.enabled = true; }
+            if (nameText != null) nameText.text = proto.name;
+            if (statusText != null) statusText.text = "";
         }
 
         static void ShowState()
         {
-            infoText.text = selected == null ? "Click the slot to choose an item" : "In inventory: " + Amount.Format(Count(selected.ID));
+            if (infoText == null) return;
+            int id = selected == null ? 0 : selected.ID;
+            long count = selected == null ? -1 : Count(id);
+            if (id == lastShownId && count == lastShownCount) return;
+            lastShownId = id;
+            lastShownCount = count;
+            infoText.text = selected == null ? "Click the slot to choose an item" : "In inventory: " + Amount.Format(count);
         }
 
-        static long Count(int id) => id == SandId ? GameMain.mainPlayer.sandCount : GameMain.mainPlayer.package.GetItemCount(id);
+        static long Count(int id)
+        {
+            Player player = GameMain.mainPlayer;
+            if (player == null) return 0;
+            if (id == SandId) return player.sandCount;
+            return player.package != null ? player.package.GetItemCount(id) : 0;
+        }
 
         static void Status(string text, bool error)
         {
@@ -124,13 +254,16 @@ namespace SupplyDrop
             if (selected == null) { Status("Choose an item first.", true); return; }
             int asked = Amount.Parse(amountField.text);
             if (asked == 0) { Status("Enter an amount of 1 or more.", true); return; }
-            if (!GameMain.history.ItemUnlocked(selected.ID)) { Status(selected.name + " is not unlocked yet.", true); return; }
+            if (GameMain.history == null || !GameMain.history.ItemUnlocked(selected.ID)) { Status(selected.name + " is not unlocked yet.", true); return; }
             Player player = GameMain.mainPlayer;
+            if (player == null || (selected.ID != SandId && player.package == null)) return;
             int added;
             if (selected.ID == SandId)
             {
-                player.SetSandCount(player.sandCount + asked, ESandSource.Other);
-                added = asked;
+                long before = player.sandCount;
+                player.SetSandCount(before + asked, ESandSource.Other);
+                long delta = Math.Max(0L, player.sandCount - before);
+                added = delta > int.MaxValue ? int.MaxValue : (int)delta;
             }
             else
             {
@@ -141,15 +274,18 @@ namespace SupplyDrop
                     UIItemup.Up(selected.ID, added);  // the replicator's "+N item" notice on the right
                 }
             }
+            string fullLabel = selected.ID == SandId ? "Soil pile limit reached" : "Inventory full";
             if (added == asked) Status("Added " + Amount.Format(added) + " × " + selected.name + ".", false);
-            else if (added == 0) Status("Inventory is full.", true);
-            else Status("Inventory full: added " + Amount.Format(added) + " of " + Amount.Format(asked) + ".", true);
+            else if (added == 0) Status(fullLabel + ".", true);
+            else Status(fullLabel + ": added " + Amount.Format(added) + " of " + Amount.Format(asked) + ".", true);
         }
 
         // Same frame and templates as PocketCalc: the generator window with its contents and behaviour removed.
         static void Build()
         {
-            var src = UIRoot.instance.uiGame.generatorWindow.transform;
+            var genWin = UIRoot.instance?.uiGame?.generatorWindow;
+            if (genWin == null) return;
+            var src = genWin.transform;
             var buttonTpl = src.Find("ray-receiver/switch-button-1").gameObject;
             var labelTpl = src.Find("power-network-desc/desc-group/label-1").GetComponent<Text>();
             var valueTpl = src.Find("power-network-desc/desc-group/value-1").GetComponent<Text>();
@@ -331,7 +467,7 @@ namespace SupplyDrop
         static void Escape()
         {
             if (!VFInput.escape || !Plugin.Open || UIItemPicker.isOpened) return;
-            VFInput.escape = false;
+            VFInput.UseEscape();
             Plugin.Hide();
         }
     }

@@ -9,9 +9,9 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
-[assembly: AssemblyInformationalVersion("1.0.2")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyInformationalVersion("1.0.3")]
 
 namespace SupplyDrop
 {
@@ -26,8 +26,8 @@ namespace SupplyDrop
         public static string Format(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
     }
 
-    [BepInPlugin("bug.dsp.supplydrop", "SupplyDrop", "1.0.2")]
-    public class Plugin : BaseUnityPlugin
+    [BepInPlugin("bug.dsp.supplydrop", "SupplyDrop", "1.0.3")]
+    public partial class Plugin : BaseUnityPlugin
     {
         const int SandId = 1099;  // soil pile: the game keeps it as a counter, not an inventory item
         const float Width = 340f, Height = 292f, Left = 20f, Inner = Width - 2 * Left;
@@ -61,6 +61,7 @@ namespace SupplyDrop
 
         void OnDestroy()
         {
+            RestorePicker();
             if (harmony != null)
             {
                 try { harmony.UnpatchSelf(); } catch (Exception) { }
@@ -190,6 +191,7 @@ namespace SupplyDrop
             if (!UIItemPicker.isOpened) return;
             var picker = UIRoot.instance?.uiGame?.itemPicker?.pickerTrans;
             if (picker == null) return;
+            WrapTabs(UIRoot.instance.uiGame.itemPicker);
             // Line up by the real rectangles in canvas space: CommonAPI widens the picker for its extra tabs, so its size is not fixed.
             var screen = picker.GetComponentInParent<Canvas>()?.rootCanvas?.transform as RectTransform;
             if (screen != null)
@@ -460,7 +462,7 @@ namespace SupplyDrop
         }
     }
 
-    public static class Patches
+    public static partial class Patches
     {
         // Esc closes this window instead of opening the Esc menu; the game closes an open item picker first on its own.
         [HarmonyPostfix, HarmonyPatch(typeof(VFInput), nameof(VFInput.UpdateGameStates))]
@@ -472,3 +474,4 @@ namespace SupplyDrop
         }
     }
 }
+

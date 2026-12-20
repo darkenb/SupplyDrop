@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Wrap Astral tabs in two rows and recover unlocked items missing from the picker grid.
+- Hide picker tabs that hold no unlocked item (recipe-only tabs such as Catalysis and Recycling); the remaining tabs stay in one row when they fit, otherwise rows are balanced and centred.
+
 ## 1.0.2
 
 - Clamp both the SupplyDrop window and the widened item picker inside the `rootCanvas` local rect (works properly on DSP's perspective `ScreenSpaceCamera` UI canvas; flips the picker right when left space is tight).

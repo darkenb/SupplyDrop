@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- The eight items added last show as small buttons under the item slot; one click selects the item again.
+- Items that another mod has taken out of the game (GenesisBook's magnet, for example) are no longer offered.
+- The window can be shown in English (default), Chinese or Turkish: the EN / 中文 / TR buttons under the title.
+
 ## 1.0.3
 
 - Wrap Astral tabs in two rows and recover unlocked items missing from the picker grid.

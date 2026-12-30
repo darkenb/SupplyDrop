@@ -73,6 +73,9 @@ namespace SupplyDrop
                 grid.position += panel.TransformVector(Vector3.up * (panel.rect.yMin + 26 -
                     panel.InverseTransformPoint(grid.TransformPoint(new Vector3(0, grid.rect.yMin, 0))).y));
             }
+            // The longest row fills the window's width; a few tabs stay together on the left.
+            int longest = (tabs.Length + rows - 1) / rows;
+            float pitch = Math.Max(70f, Math.Min(120f, (panel.rect.width - 40) / longest));
             for (int i = 0; i < tabs.Length; i++)
             {
                 var tab = tabs[i];
@@ -81,7 +84,7 @@ namespace SupplyDrop
                 int row = 0;
                 while (Start(row + 1) <= i) row++;
                 int first = Start(row), count = Start(row + 1) - first;
-                var center = new Vector3(panel.rect.center.x + (i - first - (count - 1) * .5f) * 70,
+                var center = new Vector3(panel.rect.xMin + 20 + (i - first + (longest - count + 1) * .5f) * pitch,
                     panel.rect.yMax - 75 - 80 * row, 0);
                 tab.position += panel.TransformPoint(center) - tab.TransformPoint(tab.rect.center);
             }
@@ -142,10 +145,10 @@ namespace SupplyDrop
             return recipes;
         }
 
-        // Grid position an unlocked item is shown at, 0 when it is not shown. Off-tab items fall back to a recipe's tab, then Items.
+        // Grid position an unlocked item is shown at, 0 when it is not shown. Items whose tab does not exist fall back to a recipe's tab, then Items.
         static int Grid(ItemProto item, Dictionary<int, RectTransform> tabs, Dictionary<int, int> recipes, uint[] icons)
         {
-            if (item == null || item.ID <= 0 || item.ID >= icons.Length || !GameMain.history.ItemUnlocked(item.ID)) return 0;
+            if (item == null || !InGame(item.ID, item.GridIndex) || item.ID <= 0 || item.ID >= icons.Length || !GameMain.history.ItemUnlocked(item.ID)) return 0;
             int grid = item.GridIndex;
             if (!tabs.ContainsKey(grid / 1000) && !recipes.TryGetValue(item.ID, out grid)) grid = 1000;
             return grid;

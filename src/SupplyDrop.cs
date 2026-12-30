@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using BepInEx;
@@ -9,9 +10,9 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
-[assembly: AssemblyInformationalVersion("1.0.3")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace SupplyDrop
 {
@@ -26,19 +27,47 @@ namespace SupplyDrop
         public static string Format(long n) => n.ToString("N0", CultureInfo.InvariantCulture);
     }
 
-    [BepInPlugin("bug.dsp.supplydrop", "SupplyDrop", "1.0.3")]
+    // Items added last, newest first, kept in the config as "1101,1202".
+    public static class Recent
+    {
+        public const int Max = 8;
+
+        public static List<int> Parse(string text)
+        {
+            var ids = new List<int>();
+            foreach (var part in (text ?? "").Split(','))
+                if (int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0 && !ids.Contains(id) && ids.Count < Max) ids.Add(id);
+            return ids;
+        }
+
+        public static string Add(string text, int id)
+        {
+            var ids = Parse(text);
+            ids.Remove(id);
+            ids.Insert(0, id);
+            return string.Join(",", ids.GetRange(0, Math.Min(Max, ids.Count)));
+        }
+    }
+
+    [BepInPlugin("bug.dsp.supplydrop", "SupplyDrop", "1.1.0")]
     public partial class Plugin : BaseUnityPlugin
     {
         const int SandId = 1099;  // soil pile: the game keeps it as a counter, not an inventory item
-        const float Width = 340f, Height = 292f, Left = 20f, Inner = Width - 2 * Left;
+        const float Left = 34f /* the drawn frame lies 15 inside the window */, Width = 368f, Inner = Width - 2 * Left;
+        const float Top = -92f, RecentTop = Top - 74f;  // above Top: the title and the language buttons
         static readonly int[] Presets = { 1, 10, 100, 1000 };
         // Tokens from the game's own window, as in PocketCalc. Palette order: rest, hover, pressed, text.
         static readonly Color Ink = new Color32(232, 246, 252, 255), Soft = new Color32(176, 208, 220, 255), Accent = new Color32(253, 150, 94, 255), AccentInk = new Color32(28, 14, 6, 255), Scrim = new Color32(4, 22, 30, 168), Well = new Color32(0, 10, 16, 120), Bad = new Color32(255, 150, 130, 255);
         static readonly Color[] Glass = { new Color32(167, 233, 255, 56), new Color32(167, 233, 255, 92), new Color32(167, 233, 255, 32), Ink };
         static readonly Color[] Give_ = { Accent, new Color32(255, 174, 128, 255), new Color32(226, 128, 76, 255), AccentInk };
         static ConfigEntry<KeyboardShortcut> hotkey;
+        static ConfigEntry<string> recent;
+        static ConfigEntry<Language> language;
+        static readonly GameObject[] recentButtons = new GameObject[Recent.Max];
+        static readonly Image[] recentIcons = new Image[Recent.Max];
+        static readonly int[] recentIds = new int[Recent.Max];
         static GameObject win;
-        static RectTransform root;
+        static RectTransform root, body;  // body: everything under the row of recent items
         static Image icon;
         static Text nameText, infoText, statusText;
         static InputField amountField;
@@ -55,6 +84,9 @@ namespace SupplyDrop
         void Awake()
         {
             hotkey = Config.Bind("General", "Hotkey", new KeyboardShortcut(KeyCode.G, KeyCode.LeftControl, KeyCode.LeftShift), "Opens and closes the SupplyDrop window.");
+            recent = Config.Bind("General", "RecentItems", "", "Ids of the items added last, newest first; shown as quick buttons in the window.");
+            language = Config.Bind("General", "Language", Language.English, "Language of the window; also chosen in the window.");
+            Lang.Current = language.Value;
             harmony = new Harmony("bug.dsp.supplydrop");
             harmony.PatchAll(typeof(Patches));
         }
@@ -68,7 +100,7 @@ namespace SupplyDrop
                 harmony = null;
             }
             if (win != null) { Object.Destroy(win); win = null; }
-            root = null;
+            root = body = null;
             icon = null;
             nameText = infoText = statusText = null;
             amountField = null;
@@ -84,7 +116,7 @@ namespace SupplyDrop
             lastShownId = int.MinValue;
             lastShownCount = long.MinValue;
             if (icon != null) { icon.sprite = null; icon.enabled = false; }
-            if (nameText != null) nameText.text = "No item";
+            if (nameText != null) nameText.text = Lang.T("No item");
             if (statusText != null) statusText.text = "";
         }
 
@@ -122,13 +154,61 @@ namespace SupplyDrop
         {
             if (win == null) Build();
             if (win == null) return;
+            Reveal();
+            if (selected == null) Pick();
+        }
+
+        static void SetLanguage(Language l)
+        {
+            if (l == Lang.Current) return;
+            language.Value = Lang.Current = l;
+            var at = root.anchoredPosition;
+            string amount = amountField.text;
+            win.SetActive(false);
+            Object.Destroy(win);
+            Build();
+            root.anchoredPosition = at;
+            amountField.text = amount;
+            Reveal();
+            if (selected != null) Select(selected);
+        }
+
+        static void Reveal()
+        {
             win.SetActive(true);
             win.transform.SetAsLastSibling();
+            ShowRecent();
             ClampToScreen(root);
             statusText.text = "";
             lastShownId = int.MinValue;
             lastShownCount = long.MinValue;
-            if (selected == null) Pick();
+        }
+
+        // Mods take an item out of the game by clearing its place in the item grid. The soil pile never has one.
+        public static bool InGame(int id, int gridIndex) => gridIndex >= 1101 || id == SandId;
+
+        // Only items this save has unlocked; the others stay in the list for the saves that have them.
+        static void ShowRecent()
+        {
+            int shown = 0;
+            foreach (int id in Recent.Parse(recent.Value))
+            {
+                var item = LDB.items.Select(id);
+                if (item == null || !InGame(id, item.GridIndex) || GameMain.history == null || !GameMain.history.ItemUnlocked(id)) continue;
+                recentIds[shown] = id;
+                recentIcons[shown].sprite = item.iconSprite;
+                var tips = recentButtons[shown].GetComponent<UIButton>().tips;
+                tips.type = UIButton.ItemTipType.Item;
+                tips.itemId = id;
+                tips.corner = 3;
+                tips.offset = new Vector2(0f, 8f);
+                recentButtons[shown].GetComponent<UIButton>().tips = tips;
+                recentButtons[shown++].SetActive(true);
+            }
+            float top = RecentTop - (shown > 0 ? 46f : 0f);  // no gap where there is no row
+            body.anchoredPosition = new Vector2(0f, top);
+            root.sizeDelta = new Vector2(Width, -top + 148f + 28f);
+            for (; shown < Recent.Max; shown++) recentButtons[shown].SetActive(false);
         }
 
         public static void Hide()
@@ -234,7 +314,7 @@ namespace SupplyDrop
             if (id == lastShownId && count == lastShownCount) return;
             lastShownId = id;
             lastShownCount = count;
-            infoText.text = selected == null ? "Click the slot to choose an item" : "In inventory: " + Amount.Format(count);
+            infoText.text = selected == null ? Lang.T("Click the slot to choose an item") : Lang.F("In inventory: {0}", Amount.Format(count));
         }
 
         static long Count(int id)
@@ -253,10 +333,10 @@ namespace SupplyDrop
 
         static void Give()
         {
-            if (selected == null) { Status("Choose an item first.", true); return; }
+            if (selected == null) { Status(Lang.T("Choose an item first."), true); return; }
             int asked = Amount.Parse(amountField.text);
-            if (asked == 0) { Status("Enter an amount of 1 or more.", true); return; }
-            if (GameMain.history == null || !GameMain.history.ItemUnlocked(selected.ID)) { Status(selected.name + " is not unlocked yet.", true); return; }
+            if (asked == 0) { Status(Lang.T("Enter an amount of 1 or more."), true); return; }
+            if (GameMain.history == null || !GameMain.history.ItemUnlocked(selected.ID)) { Status(Lang.F("{0} is not unlocked yet.", selected.name), true); return; }
             Player player = GameMain.mainPlayer;
             if (player == null || (selected.ID != SandId && player.package == null)) return;
             int added;
@@ -276,10 +356,11 @@ namespace SupplyDrop
                     UIItemup.Up(selected.ID, added);  // the replicator's "+N item" notice on the right
                 }
             }
-            string fullLabel = selected.ID == SandId ? "Soil pile limit reached" : "Inventory full";
-            if (added == asked) Status("Added " + Amount.Format(added) + " × " + selected.name + ".", false);
-            else if (added == 0) Status(fullLabel + ".", true);
-            else Status(fullLabel + ": added " + Amount.Format(added) + " of " + Amount.Format(asked) + ".", true);
+            if (added > 0) { recent.Value = Recent.Add(recent.Value, selected.ID); ShowRecent(); }
+            bool sand = selected.ID == SandId;
+            if (added == asked) Status(Lang.F("Added {0} × {1}.", Amount.Format(added), selected.name), false);
+            else if (added == 0) Status(Lang.T(sand ? "Soil pile limit reached." : "Inventory full."), true);
+            else Status(Lang.F(sand ? "Soil pile limit reached: added {0} of {1}." : "Inventory full: added {0} of {1}.", Amount.Format(added), Amount.Format(asked)), true);
         }
 
         // Same frame and templates as PocketCalc: the generator window with its contents and behaviour removed.
@@ -313,42 +394,70 @@ namespace SupplyDrop
             title.rectTransform.sizeDelta = new Vector2(200f, title.rectTransform.sizeDelta.y);
             root = (RectTransform)win.transform;
             root.anchoredPosition = new Vector2(440f, 280f);
-            root.sizeDelta = new Vector2(Width, Height);
+
+            var names = new[] { "EN", "中文", "TR" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                var l = (Language)i;
+                NewButton(buttonTpl, root, new Vector2(Width - Left - 146f + i * 50f, -58f), new Vector2(46f, 24f), names[i], 14, Glass, () => SetLanguage(l)).GetComponent<UIButton>().highlighted = l == Lang.Current;
+            }
 
             // Item slot: a glass button with the item's icon; click opens the game's own item picker.
-            var slot = NewButton(buttonTpl, root, new Vector2(Left, -50f), new Vector2(64f, 64f), "", 14, Glass, Pick);
-            icon = new GameObject("icon", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
-            icon.transform.SetParent(slot.transform, false);
-            icon.rectTransform.anchorMin = icon.rectTransform.anchorMax = icon.rectTransform.pivot = new Vector2(0.5f, 0.5f);
-            icon.rectTransform.sizeDelta = new Vector2(52f, 52f);
-            icon.raycastTarget = false;
+            var slot = NewButton(buttonTpl, root, new Vector2(Left, Top), new Vector2(64f, 64f), "", 14, Glass, Pick);
+            icon = SlotIcon(slot.transform, 52f);
             icon.enabled = false;
-            nameText = NewText(valueTpl, root, new Vector2(Left + 76f, -56f), new Vector2(Inner - 76f, 24f), TextAnchor.MiddleLeft);
+            nameText = NewText(valueTpl, root, new Vector2(Left + 76f, Top - 6f), new Vector2(Inner - 76f, 24f), TextAnchor.MiddleLeft);
             nameText.color = Ink;
-            nameText.text = "No item";
-            infoText = NewText(labelTpl, root, new Vector2(Left + 76f, -84f), new Vector2(Inner - 76f, 20f), TextAnchor.MiddleLeft);
+            nameText.text = Lang.T("No item");
+            infoText = NewText(labelTpl, root, new Vector2(Left + 76f, Top - 34f), new Vector2(Inner - 76f, 20f), TextAnchor.MiddleLeft);
             infoText.color = Soft;
 
-            var amountLabel = NewText(labelTpl, root, new Vector2(Left, -128f), new Vector2(76f, 32f), TextAnchor.MiddleLeft);
-            amountLabel.text = "Amount";
+            // Recently added items; empty until something was added.
+            float cell = (Inner + 4f) / Recent.Max;
+            for (int i = 0; i < Recent.Max; i++)
+            {
+                int n = i;
+                recentButtons[i] = NewButton(buttonTpl, root, new Vector2(Left + i * cell, RecentTop), new Vector2(cell - 4f, cell - 4f), "", 14, Glass, () =>
+                {
+                    var item = LDB.items.Select(recentIds[n]);
+                    if (item != null) Select(item);
+                });
+                recentIcons[i] = SlotIcon(recentButtons[i].transform, cell - 8f);
+            }
+
+            body = (RectTransform)new GameObject("body", typeof(RectTransform)).transform;
+            body.SetParent(root, false);
+            Place(body, new Vector2(0f, RecentTop), new Vector2(Width, 0f));
+            var amountLabel = NewText(labelTpl, body, new Vector2(Left, 0f), new Vector2(76f, 32f), TextAnchor.MiddleLeft);
+            amountLabel.text = Lang.T("Amount");
             amountLabel.color = Soft;
-            amountField = NewField(valueTpl, root, new Vector2(Left + 76f, -128f), new Vector2(Inner - 76f, 32f));
+            amountField = NewField(valueTpl, body, new Vector2(Left + 76f, 0f), new Vector2(Inner - 76f, 32f));
 
             float step = (Inner + 6f) / (Presets.Length + 1), key = step - 6f;
             for (int i = 0; i < Presets.Length; i++)
             {
                 int n = Presets[i];
-                NewButton(buttonTpl, root, new Vector2(Left + i * step, -170f), new Vector2(key, 32f), Amount.Format(n), 15, Glass, () => amountField.text = n.ToString(CultureInfo.InvariantCulture));
+                NewButton(buttonTpl, body, new Vector2(Left + i * step, -42f), new Vector2(key, 32f), Amount.Format(n), 15, Glass, () => amountField.text = n.ToString(CultureInfo.InvariantCulture));
             }
-            NewButton(buttonTpl, root, new Vector2(Left + Presets.Length * step, -170f), new Vector2(key, 32f), "Stack", 14, Glass, () =>
+            NewButton(buttonTpl, body, new Vector2(Left + Presets.Length * step, -42f), new Vector2(key, 32f), Lang.T("Stack"), 14, Glass, () =>
             {
-                if (selected == null) Status("Choose an item first.", true);
+                if (selected == null) Status(Lang.T("Choose an item first."), true);
                 else amountField.text = Math.Max(1, selected.StackSize).ToString(CultureInfo.InvariantCulture);
             });
 
-            NewButton(buttonTpl, root, new Vector2(Left, -214f), new Vector2(Inner, 38f), "Add to inventory", 16, Give_, Give);
-            statusText = NewText(labelTpl, root, new Vector2(Left, -258f), new Vector2(Inner, 20f), TextAnchor.MiddleLeft);
+            NewButton(buttonTpl, body, new Vector2(Left, -84f), new Vector2(Inner, 38f), Lang.T("Add to inventory"), 16, Give_, Give);
+            statusText = NewText(labelTpl, body, new Vector2(Left, -128f), new Vector2(Inner, 20f), TextAnchor.MiddleLeft);
             win.SetActive(false);
+        }
+
+        static Image SlotIcon(Transform parent, float size)
+        {
+            var image = new GameObject("icon", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            image.transform.SetParent(parent, false);
+            image.rectTransform.anchorMin = image.rectTransform.anchorMax = image.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+            image.rectTransform.sizeDelta = new Vector2(size, size);
+            image.raycastTarget = false;
+            return image;
         }
 
         static Text NewText(Text tpl, Transform parent, Vector2 pos, Vector2 size, TextAnchor alignment)
